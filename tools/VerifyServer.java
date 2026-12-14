@@ -16,6 +16,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Standalone harness used to verify the transport + parser layer without launching Minecraft.
@@ -28,12 +31,47 @@ public final class VerifyServer {
 
 	static final class FakeExecutor implements InputExecutor {
 		final List<String> calls = new ArrayList<>();
+		volatile String blockMatch;
+		volatile CountDownLatch blockEntered;
+		volatile CountDownLatch blockRelease;
+
+		void blockOn(String call) {
+			blockMatch = call;
+			blockEntered = new CountDownLatch(1);
+			blockRelease = new CountDownLatch(1);
+		}
+
+		void release() {
+			CountDownLatch release = blockRelease;
+			if (release != null) {
+				release.countDown();
+			}
+		}
+
+		boolean awaitBlockEntered() throws InterruptedException {
+			CountDownLatch entered = blockEntered;
+			return entered != null && entered.await(2, TimeUnit.SECONDS);
+		}
 
 		private void add(String s) {
 			synchronized (calls) {
 				calls.add(s);
 			}
 			System.out.println("[fake] " + s);
+			if (s.equals(blockMatch)) {
+				CountDownLatch entered = blockEntered;
+				CountDownLatch release = blockRelease;
+				if (entered != null) {
+					entered.countDown();
+				}
+				if (release != null) {
+					try {
+						release.await();
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+				}
+			}
 		}
 
 		@Override public void keyDown(String k) { add("keyDown " + k); }
@@ -108,6 +146,74 @@ public final class VerifyServer {
 		check("keys: reached keyDown", awaitCall(fake, "keyDown W"), "calls=" + fake.calls);
 		check("keys: reached keyUp", awaitCall(fake, "keyUp W"), "calls=" + fake.calls);
 
+		// Clear: a running non-delay request survives; queued requests are dropped.
+		fake.calls.clear();
+		fake.blockOn("chat hold");
+		check("clear: hold submitted", post("chat hold").status == 200, "");
+		check("clear: hold started", fake.awaitBlockEntered(), "calls=" + fake.calls);
+		check("clear: queued 1", post("chat queued1").status == 200, "");
+		check("clear: queued 2", post("chat queued2").status == 200, "");
+		Response cleared = delete("/queue");
+		check("clear: 200", cleared.status == 200, "status=" + cleared.status + " body=" + cleared.body.strip());
+		check("clear: cleared queued only", cleared.body.contains("\"cleared\":2")
+				&& cleared.body.contains("\"queued\":1"), cleared.body.strip());
+		fake.release();
+		check("clear: running hold finished", awaitCall(fake, "chat hold"), "calls=" + fake.calls);
+		Thread.sleep(150);
+		check("clear: queued requests never ran",
+				!hasCall(fake, "chat queued1") && !hasCall(fake, "chat queued2"), "calls=" + fake.calls);
+		Response afterClear = post("chat after-clear");
+		check("clear: new request accepted", afterClear.status == 200
+				&& awaitCall(fake, "chat after-clear"), "calls=" + fake.calls);
+
+		fake.calls.clear();
+		Response emptyClear = delete("/queue");
+		check("clear: empty queue", emptyClear.status == 200 && emptyClear.body.contains("\"cleared\":0")
+				&& emptyClear.body.contains("\"queued\":0"), emptyClear.body.strip());
+
+		// Clear: the currently running delay is cancelled together with queued requests.
+		fake.calls.clear();
+		check("delay-clear: submitted", post("chat ready\ndelay 1000 chat delayed").status == 200, "");
+		check("delay-clear: first action ran", awaitCall(fake, "chat ready"), "calls=" + fake.calls);
+		Thread.sleep(100);
+		check("delay-clear: queued submitted", post("chat queued-delay").status == 200, "");
+		Response delayCleared = delete("/queue");
+		check("delay-clear: 200", delayCleared.status == 200, "status=" + delayCleared.status);
+		check("delay-clear: counts running delay + queued",
+				delayCleared.body.contains("\"cleared\":2")
+						&& delayCleared.body.contains("\"queued\":0"), delayCleared.body.strip());
+		Thread.sleep(1200);
+		check("delay-clear: delayed action skipped", !hasCall(fake, "chat delayed"), "calls=" + fake.calls);
+		check("delay-clear: queued action skipped", !hasCall(fake, "chat queued-delay"), "calls=" + fake.calls);
+
+		// Clear: a synchronous typing request cancelled during its delay returns 409.
+		fake.calls.clear();
+		CompletableFuture<Response> typing = CompletableFuture.supplyAsync(() -> {
+			try {
+				return post("chat typed-ready\ndelay 1000 type hi");
+			} catch (Exception e) {
+				throw new RuntimeException(e);
+			}
+		});
+		check("type-clear: reached delay", awaitCall(fake, "chat typed-ready"), "calls=" + fake.calls);
+		Thread.sleep(100);
+		Response typeCleared = delete("/queue");
+		check("type-clear: 200", typeCleared.status == 200 && typeCleared.body.contains("\"cleared\":1"),
+				typeCleared.body.strip());
+		Response typeResponse = typing.get(2, TimeUnit.SECONDS);
+		check("type-clear: POST returns 409", typeResponse.status == 409,
+				"status=" + typeResponse.status + " body=" + typeResponse.body.strip());
+		check("type-clear: type skipped", !hasCall(fake, "typeText hi"), "calls=" + fake.calls);
+
+		// Only DELETE is accepted on the queue path.
+		Response wrongGet = request("GET", "/queue", null);
+		check("queue: GET is 405", wrongGet.status == 405, "status=" + wrongGet.status);
+		fake.calls.clear();
+		Response wrongPost = request("POST", "/queue", "W 100");
+		check("queue: POST is 405", wrongPost.status == 405, "status=" + wrongPost.status);
+		Thread.sleep(100);
+		check("queue: POST body not parsed", !hasCall(fake, "keyDown W"), "calls=" + fake.calls);
+
 		System.out.println(failures == 0 ? "HTTP TESTS: all passed" : "HTTP TESTS: " + failures + " FAILED");
 		if (failures > 0) {
 			System.exit(1);
@@ -118,12 +224,22 @@ public final class VerifyServer {
 	}
 
 	private static Response post(String body) throws Exception {
+		return request("POST", "/", body);
+	}
+
+	private static Response delete(String path) throws Exception {
+		return request("DELETE", path, null);
+	}
+
+	private static Response request(String method, String path, String body) throws Exception {
 		HttpURLConnection connection =
-				(HttpURLConnection) new URL("http://127.0.0.1:3420/ctl/").openConnection();
-		connection.setRequestMethod("POST");
-		connection.setDoOutput(true);
-		try (OutputStream out = connection.getOutputStream()) {
-			out.write(body.getBytes(StandardCharsets.UTF_8));
+				(HttpURLConnection) new URL("http://127.0.0.1:3420/ctl" + path).openConnection();
+		connection.setRequestMethod(method);
+		if (body != null) {
+			connection.setDoOutput(true);
+			try (OutputStream out = connection.getOutputStream()) {
+				out.write(body.getBytes(StandardCharsets.UTF_8));
+			}
 		}
 		int status = connection.getResponseCode();
 		InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();

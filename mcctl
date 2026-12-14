@@ -9,6 +9,7 @@
 #   ./mcctl help                      full manual (GET /ctl/)
 #   ./mcctl prtsc [shot.png]          screenshot the game into a file (GET /ctl/prtsc)
 #   ./mcctl mousepos                  cursor position (GET /ctl/mouse)
+#   ./mcctl clear                     clear waiting tasks (DELETE /ctl/queue)
 #   ./mcctl -f script.txt             run every line of a file, one request per line
 #   ./mcctl -r 'W 100;mouse left'     raw body (semicolon separated, one request)
 #
@@ -19,7 +20,7 @@ set -euo pipefail
 URL="${MCCTL_URL:-http://127.0.0.1:3420/ctl}"
 
 usage() {
-	sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 	exit "${1:-0}"
 }
 
@@ -36,6 +37,9 @@ case "$1" in
 		;;
 	mousepos | cursor)
 		curl -sS "$URL/mouse"
+		;;
+	clear | queue)
+		curl -sS -X DELETE "$URL/queue"
 		;;
 	prtsc | screenshot | -s)
 		shift

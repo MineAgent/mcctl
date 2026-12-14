@@ -24,6 +24,8 @@ public final class Help {
 				                        (别名: /ctl/screenshot, /ctl/prtsc.png)
 				  GET  /ctl/mouse       当前鼠标光标位置 (纯文本, 窗口像素 + GUI 缩放坐标)
 				                        (别名: /ctl/cursor, /ctl/mouse.txt)
+				  DELETE /ctl/queue     清除等待任务: 所有排队请求, 以及当前正在 delay 的请求
+				                        (返回 JSON; 正在打字/移动等其他动作不会被中断)
 
 				命令语法
 				------------------------------------------------------------
@@ -86,6 +88,7 @@ public final class Help {
 				  curl http://127.0.0.1:3420/ctl                                          # 本说明
 				  curl http://127.0.0.1:3420/ctl/mouse                                    # 当前光标位置
 				  curl -o shot.png http://127.0.0.1:3420/ctl/prtsc                        # 截图到文件
+				  curl -X DELETE http://127.0.0.1:3420/ctl/queue                           # 清除等待任务
 
 				  # 多行 = 顺序执行的小脚本 (上一行结束后才执行下一行)
 				  curl -X POST --data-binary $'W 500\\nmouse left\\nmouse move +100 0' \\
@@ -93,16 +96,21 @@ public final class Help {
 
 				返回
 				  200  {"ok":true,"queued":<队列长度>,"inWorld":true,"actions":["W 100"]}
+				  200  DELETE /ctl/queue: {"ok":true,"cleared":<清除数>,"queued":<剩余队列长度>}
 				  200  /ctl/prtsc 返回 PNG 图片 (Content-Type: image/png)
 				  400  命令语法错误 (text/plain, 说明出错的行)
 				  400  含 type/typeEnter 的请求: 当前没有可输入的文本框 (这类请求会同步执行完再返回)
 				  409  游戏客户端还没启动
+				  409  含 type/typeEnter 的请求在开始执行前被 DELETE /ctl/queue 清除
 				  413  请求体过大 (>64KB)
 
 				注意事项
 				时长缺省 50ms, 上限 600000ms; delay 上限为 600000ms
 				同请求里的多命令将顺序执行, 命令进入单一队列
 				含 type/typeEnter 的请求是同步的: 排队、执行完、再返回结果 (失败返回 400)
+				DELETE /ctl/queue 只清除尚未开始执行的请求, 并取消当前正处于 delay 的请求(其剩余命令
+				都不再执行); 正在执行按键/鼠标/移动/聊天/打字等动作的请求不会被打断
+				cleared 数量 = 被清除的排队请求 + 被取消的当前 delay 请求
 				鼠标移动会像真实鼠标一样旋转视角 (受游戏内"鼠标灵敏度"影响)
 				打开界面时, 按键/鼠标事件转发给该界面 (例如 E 关闭背包, esc 返回);
 				只有聊天框例外, 见上面的"聊天框开着时的按键路由"

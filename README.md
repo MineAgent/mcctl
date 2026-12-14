@@ -6,9 +6,10 @@
 * `POST /ctl/` → 用纯文本命令操作游戏（按键、鼠标、视角、滚轮）
 * `GET /ctl/prtsc` → 截取当前游戏画面，直接返回 PNG 图片
 * `GET /ctl/mouse` → 当前鼠标光标位置（窗口像素 + GUI 缩放坐标，纯文本）
+* `DELETE /ctl/queue` → 清除等待任务（所有排队请求 + 当前正在 delay 的请求）
 
 `GET http://127.0.0.1:3420/` 由 MGHttpdProvider 提供，列出当前挂载的所有 endpoint（mcctl、AdvancedInfoFetcher …）。
-HTTP 服务、路由和「关游戏时结束 JVM」都由 MGHttpdProvider 负责，本模组只注册自己的前缀。
+HTTP 服务、路由和退出时的服务收尾都由 MGHttpdProvider 负责，本模组只注册自己的前缀。
 
 命令在主线程（渲染线程）执行，走的是原版输入管线（`KeyMapping` / `Screen` 事件），
 不抢占真实键鼠，也不会被反作弊当成外挂注入（这是客户端本地模组）。
@@ -24,6 +25,7 @@ curl -X POST --data-binary 'delay 80 W 50'      http://127.0.0.1:3420/ctl
 curl -o shot.png http://127.0.0.1:3420/ctl/prtsc    # 截图（PNG）
 curl http://127.0.0.1:3420/                         # 当前可用的 endpoint（MGHttpdProvider）
 curl http://127.0.0.1:3420/ctl/mouse                # 当前光标位置
+curl -X DELETE http://127.0.0.1:3420/ctl/queue      # 清除等待任务
 ```
 
 ## 命令语法
@@ -98,8 +100,29 @@ curl -X POST --data-binary $'T 50\ntype hi\ntypeEnter' http://127.0.0.1:3420/ctl
 | 200 | `{"ok":true,"queued":<队列长度>,"actions":["W 100"]}` |
 | 400 | 语法错误（文本里会指出第几行） |
 | 409 | 游戏客户端还没启动 |
+| 409 | 含 `type`/`typeEnter` 的同步请求在开始前被 `DELETE /ctl/queue` 清除 |
 | 413 | 请求体过大（>64KB） |
 | 500 | 内部错误 |
+
+### 清除等待任务 `DELETE /ctl/queue`
+
+```bash
+curl -X DELETE http://127.0.0.1:3420/ctl/queue
+```
+
+返回 `200 application/json`：
+
+```json
+{"ok":true,"cleared":2,"queued":0}
+```
+
+* 清除所有**还在排队、尚未开始执行**的请求。
+* 如果当前正在执行的请求正处于 `delay` 等待中，也会一并取消该延迟及该请求剩余的命令；
+  `cleared` 会把它算进去。
+* 正在执行按键/长按、鼠标、视角移动、滚轮、聊天、打字等动作的请求**不会**被中断，照常执行完。
+  “当前在 delay”按清除请求到达时的状态判定。
+* 没有等待任务时也返回 200，`cleared` 为 0。`queued` 是清除后剩余 pending 数（可能包含正在执行的非 delay 请求）。
+* 被清除的同步 `type`/`typeEnter` 请求会立即返回 409，不会一直挂起。
 
 ### 截图接口 `GET /ctl/prtsc`
 
@@ -110,7 +133,7 @@ curl -o shot.png http://127.0.0.1:3420/ctl/prtsc
 * 返回 `200 image/png`（游戏窗口原始分辨率，不缩放），同时带 `Content-Disposition: inline`。
 * 别名：`/ctl/screenshot`、`/ctl/prtsc.png`、`/ctl/screenshot.png`；`HEAD` 也可以（只回状态和类型）。
 * 实现和游戏内 `F2` 用的是同一套取帧逻辑（`Screenshot.takeScreenshot` + `NativeImage`），
-  但**不会**往 `screenshots/` 目录写文件——PNG 直接通过 HTTP 返回。
+  但**不会**往 `screenshots/` 目录写文件；PNG 在内存中编码后直接通过 HTTP 返回。
 * 失败时：`409`（客户端没起来）、`500`（取帧超时/失败，文本里有原因）。
 
 > **已移除 `GET /mods`**：模组列表功能删掉了。想知道装了哪些 endpoint，看 MGHttpdProvider 的
@@ -182,11 +205,11 @@ MCCTL_URL=http://127.0.0.1:3420/ctl ./mcctl F3
 所以 Loom 不需要任何 mappings 配置（`build.gradle` 里没有 `mappings` 行）。
 
 ```bash
-./gradlew build          # 产物: build/libs/mcctl-2.0.0.jar
+./gradlew build          # 产物: build/libs/mcctl-2.1.1.jar
 ./gradlew runClient      # 直接启动带模组的客户端（需要正版登录/开发环境配置）
 ```
 
-安装：把 `build/libs/mcctl-2.0.0.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进 `.minecraft/mods/`，
+安装：把 `build/libs/mcctl-2.1.1.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进 `.minecraft/mods/`，
 再装 Fabric Loader 0.20.1+（不需要 Fabric API）。启动后日志里会出现：
 
 ```
@@ -206,13 +229,13 @@ registered /ctl (mcctl — 客户端远程控制 ...)
 | `esc` | 有界面时转发给界面（`Screen#keyPressed` 会返回上一级），否则 `Minecraft#pauseGame` |
 | `F3` | `Minecraft#debugEntries.toggleDebugOverlay()`（原版这段逻辑在私有的 `KeyboardHandler#keyPress` 里） |
 | 打开界面时 | 键盘/鼠标事件转发给当前 `Screen`，所以在背包里也能点格子、按 `E` 关闭 |
-| `/ctl/prtsc` 截图 | `Screenshot.takeScreenshot(gameRenderer.mainRenderTarget(), image -> ...)` 取帧，`NativeImage.writeToFile` 编码成 PNG 后读回内存返回（临时文件用完即删） |
+| `/ctl/prtsc` 截图 | `Screenshot.takeScreenshot(gameRenderer.mainRenderTarget(), image -> ...)` 取帧；PNG 在后台线程用 STB 直接编码到内存并返回（不写临时文件，编码不占渲染线程） |
 | `/ctl/mouse` | `CursorTracker` 的逻辑光标（窗口像素，从 `MouseHandler` 的合法值同步）+ `MouseHandler.getScaledXPos/YPos`（GUI 缩放）+ `Window` 尺寸 + 当前 `Screen` 类名，全部在渲染线程读 |
 | `mouse goto` | 更新 `CursorTracker` → `WindowCompat` 调 `SDL_WarpMouseInWindow`（Wayland 下由合成器决定是否真正移动）→ 反射同步 `MouseHandler#xpos/ypos` → `Screen#mouseMoved`；逻辑坐标保证同一请求里紧接着的点击使用新位置 |
 | Wayland resync | `MouseHandlerMixin` 在原生 Wayland 且无 pointer focus 时跳过 `resyncMousePosition`，避免 `SDL_GetGlobalMouseState` 返回 0,0 后被减去窗口位置得到负坐标 |
 | 挂载 | `HttpdProvider.register("/ctl", ...)`（MGHttpdProvider 的 API，`compileOnly libs/httpdprovider-1.0.jar`）；HTTP 服务、`GET /` 索引和关游戏时的退出处理都在 provider 里 |
 
-线程模型：HTTP 线程 → 单线程队列（保证顺序）→ `Minecraft.execute()` 到渲染线程执行输入。
+线程模型：HTTP 线程 → 单线程队列（保证顺序）→ `Minecraft.execute()` 到渲染线程执行输入；截图 PNG 在独立的 `mcctl-screenshot-encoder` 后台线程编码。
 
 ## 目录
 
@@ -366,9 +389,14 @@ Minecraft 26.3 + Fabric Loader 0.20.1，无头 X11（`xvfb-run` + Mesa llvmpipe�
 
 ### 退出时不再写崩溃报告
 
-已挪到 MGHttpdProvider：共享 HTTP 服务的 `HTTP-Dispatcher` 是非 daemon 线程，关游戏时若不显式结束 JVM，
-Minecraft 的 post-main 看门狗会在 15 秒后写一份 `Client shutdown from post-main` 崩溃报告。
-provider 的 `ClientExitWatcher` 守候渲染线程，线程结束后停服务并 `System.exit(0)`。
+已挪到 MGHttpdProvider：共享 HTTP 服务的 `HTTP-Dispatcher` 是非 daemon 线程；provider 的
+`ClientExitWatcher` 守候渲染线程，线程结束后停掉自己的服务，`HTTP-Dispatcher` 随之消失。
+它**不调用 `System.exit`**，JVM 在自己的非 daemon 线程都结束后自然退出，正常退出不会产生
+`Client shutdown from post-main` 崩溃报告。
+
+别的模组留下的非 daemon 线程（例如 Baritone 的 worker pool）会拖住 JVM，15 秒后原版看门狗
+照实写报告并 `System.exit(-8)`；这是 provider 有意不替别人兜底，那类模组要自己收尾
+（Baritone 有专门的 MGBaritoneCrashGuard）。
 细节见 [MGHttpdProvider 的 README](https://github.com/MineAgent/HttpdProvider)——本模组不再自己起服务，
 也就不再持有这段逻辑。
 

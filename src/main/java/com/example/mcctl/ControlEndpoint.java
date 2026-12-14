@@ -24,6 +24,7 @@ import org.apache.logging.log4j.Logger;
  *   <li>{@code POST /ctl/} parses the body and queues the commands.</li>
  *   <li>{@code GET /ctl/prtsc} returns the current frame as PNG.</li>
  *   <li>{@code GET /ctl/mouse} returns the cursor position.</li>
+ *   <li>{@code DELETE /ctl/queue} clears waiting requests (and a request waiting in a delay).</li>
  * </ul>
  *
  * <p>The HTTP server itself (127.0.0.1:3420) belongs to MGHttpdProvider; this class only serves
@@ -38,7 +39,8 @@ public final class ControlEndpoint implements PathHandler {
 			new HttpdProvider.Endpoint("GET", "/ctl/", "使用说明"),
 			new HttpdProvider.Endpoint("POST", "/ctl/", "执行命令 (text/plain, UTF-8)"),
 			new HttpdProvider.Endpoint("GET", "/ctl/prtsc", "当前帧 PNG (别名 /ctl/screenshot)"),
-			new HttpdProvider.Endpoint("GET", "/ctl/mouse", "当前光标位置 (窗口像素 + GUI 缩放)"));
+			new HttpdProvider.Endpoint("GET", "/ctl/mouse", "当前光标位置 (窗口像素 + GUI 缩放)"),
+			new HttpdProvider.Endpoint("DELETE", "/ctl/queue", "清除等待任务 (排队 + 当前 delay)"));
 
 	private static final Logger LOG = LogManager.getLogger("mcctl");
 	private static final int MAX_BODY_BYTES = 64 * 1024;
@@ -76,6 +78,22 @@ public final class ControlEndpoint implements PathHandler {
 				return;
 			}
 
+			if (isQueuePath(path)) {
+				if ("OPTIONS".equals(method)) {
+					exchange.getResponseHeaders().set("Allow", "DELETE, OPTIONS");
+					respond(exchange, 204, "text/plain; charset=utf-8", "");
+					return;
+				}
+				if (!"DELETE".equals(method)) {
+					exchange.getResponseHeaders().set("Allow", "DELETE, OPTIONS");
+					respond(exchange, 405, "text/plain; charset=utf-8",
+							"method not allowed: " + method + " (use DELETE to clear waiting requests)\n");
+					return;
+				}
+				handleClearQueue(exchange);
+				return;
+			}
+
 			switch (method) {
 				case "GET", "HEAD" -> respond(exchange, 200, "text/plain; charset=utf-8", Help.text());
 				case "POST" -> handlePost(exchange);
@@ -105,6 +123,17 @@ public final class ControlEndpoint implements PathHandler {
 
 	private static boolean isMousePath(String path) {
 		return "/mouse".equals(path) || "/mouse.txt".equals(path) || "/cursor".equals(path);
+	}
+
+	private static boolean isQueuePath(String path) {
+		return "/queue".equals(path);
+	}
+
+	/** {@code DELETE /ctl/queue}: drop queued requests and a request currently sitting in a delay. */
+	private void handleClearQueue(HttpExchange exchange) throws IOException {
+		int cleared = runner.clearWaiting();
+		String json = "{\"ok\":true,\"cleared\":" + cleared + ",\"queued\":" + runner.pending() + "}\n";
+		respond(exchange, 200, "application/json; charset=utf-8", json);
 	}
 
 	/** {@code GET /ctl/mouse}: where the cursor is right now (window pixels + GUI-scaled units). */
@@ -174,10 +203,15 @@ public final class ControlEndpoint implements PathHandler {
 		if (needsTextBox(plan)) {
 			// Typing reports an outcome (no text box -> 400), so that request runs synchronously on
 			// the usual single worker: the actions keep their order and we wait for the result.
-			String failure = runner.submitAndWait(plan, waitBudgetMs(plan));
+			CommandRunner.Result result = runner.submitAndWait(plan, waitBudgetMs(plan));
 
-			if (failure != null) {
-				respond(exchange, 400, "text/plain; charset=utf-8", "type failed: " + failure + "\n");
+			if (result.cancelled()) {
+				respond(exchange, 409, "text/plain; charset=utf-8",
+						"cancelled before execution (cleared from /ctl queue)\n");
+				return;
+			}
+			if (result.failure() != null) {
+				respond(exchange, 400, "text/plain; charset=utf-8", "type failed: " + result.failure() + "\n");
 				return;
 			}
 		} else {

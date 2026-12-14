@@ -5,6 +5,7 @@ package com.example.mcctl;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Window;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -20,19 +21,23 @@ import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.ByteBuffer;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.lwjgl.stb.STBImageWrite;
+import org.lwjgl.stb.STBIWriteCallback;
 
 /**
  * Turns mcctl actions into real Minecraft input.
@@ -52,6 +57,16 @@ import org.apache.logging.log4j.Logger;
  */
 public final class McInputExecutor implements InputExecutor {
 	private static final Logger LOG = LogManager.getLogger("mcctl");
+
+	/**
+	 * PNG encoding is CPU work that must stay off the render thread. A single daemon worker also
+	 * bounds how many full-frame images can be encoded at once.
+	 */
+	private static final ExecutorService SCREENSHOT_ENCODER = Executors.newSingleThreadExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "mcctl-screenshot-encoder");
+		thread.setDaemon(true);
+		return thread;
+	});
 
 	/** How long the HTTP thread waits for the typing commands to finish on the client thread. */
 	private static final long TYPE_TIMEOUT_MS = 5_000L;
@@ -553,30 +568,23 @@ public final class McInputExecutor implements InputExecutor {
 		CompletableFuture<byte[]> result = new CompletableFuture<>();
 		onClientThread(() -> {
 			try {
-				// Same readback vanilla uses for F2, but we encode into a temporary file so the
-				// HTTP thread can hand the PNG straight back to the caller.
+				// Same readback vanilla uses for F2. The image is encoded in memory on the
+				// screenshot worker instead of being written to a temporary file.
 				RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
 				Screenshot.takeScreenshot(target, image -> {
-					Path temp = null;
 					try {
-						temp = Files.createTempFile("mcctl-screenshot-", ".png");
-						image.writeToFile(temp);
-						result.complete(Files.readAllBytes(temp));
-					} catch (Throwable t) {
-						result.completeExceptionally(t);
-					} finally {
-						try {
-							image.close();
-						} catch (Throwable ignored) {
-							// nothing we can do about it
-						}
-						if (temp != null) {
+						SCREENSHOT_ENCODER.execute(() -> {
 							try {
-								Files.deleteIfExists(temp);
-							} catch (IOException ignored) {
-								// leave the temp file behind rather than failing the request
+								result.complete(encodePng(image));
+							} catch (Throwable t) {
+								result.completeExceptionally(t);
+							} finally {
+								image.close();
 							}
-						}
+						});
+					} catch (Throwable t) {
+						image.close();
+						result.completeExceptionally(t);
 					}
 				});
 			} catch (Throwable t) {
@@ -592,6 +600,45 @@ public final class McInputExecutor implements InputExecutor {
 			Throwable cause = e.getCause();
 			throw cause instanceof Exception exception ? exception : new IOException(cause);
 		}
+	}
+
+	/**
+	 * Encodes the captured image as PNG without touching the file system. This is the same STB
+	 * writer {@link NativeImage#writeToFile(java.nio.file.Path)} uses, just collecting the bytes
+	 * through a callback instead of writing to a file.
+	 */
+	private static byte[] encodePng(NativeImage image) throws IOException {
+		int components = image.format().components();
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		IOException[] failure = new IOException[1];
+
+		try (STBIWriteCallback callback = STBIWriteCallback.create((data, user, size) -> {
+			if (failure[0] != null) {
+				return;
+			}
+			try {
+				ByteBuffer bytes = STBIWriteCallback.getData(data, size);
+				byte[] chunk = new byte[bytes.remaining()];
+				bytes.get(chunk);
+				out.writeBytes(chunk);
+			} catch (Throwable t) {
+				failure[0] = t instanceof IOException ioe ? ioe
+						: new IOException("could not encode screenshot as PNG", t);
+			}
+		})) {
+			boolean ok = STBImageWrite.stbi_write_png_to_func(callback, 0L,
+					image.getWidth(), image.getHeight(), components,
+					image.getPixelBytes(), image.getWidth() * components);
+
+			if (!ok) {
+				throw new IOException("could not encode screenshot as PNG");
+			}
+		}
+
+		if (failure[0] != null) {
+			throw failure[0];
+		}
+		return out.toByteArray();
 	}
 
 	// ------------------------------------------------------------------ state
