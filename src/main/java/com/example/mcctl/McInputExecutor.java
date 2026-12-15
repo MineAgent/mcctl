@@ -612,7 +612,7 @@ public final class McInputExecutor implements InputExecutor {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		IOException[] failure = new IOException[1];
 
-		try (STBIWriteCallback callback = STBIWriteCallback.create((data, user, size) -> {
+		try (STBIWriteCallback callback = STBIWriteCallback.create((context, data, size) -> {
 			if (failure[0] != null) {
 				return;
 			}

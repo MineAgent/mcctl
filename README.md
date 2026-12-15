@@ -205,11 +205,11 @@ MCCTL_URL=http://127.0.0.1:3420/ctl ./mcctl F3
 所以 Loom 不需要任何 mappings 配置（`build.gradle` 里没有 `mappings` 行）。
 
 ```bash
-./gradlew build          # 产物: build/libs/mcctl-2.1.1.jar
+./gradlew build          # 产物: build/libs/mcctl-2.1.2.jar
 ./gradlew runClient      # 直接启动带模组的客户端（需要正版登录/开发环境配置）
 ```
 
-安装：把 `build/libs/mcctl-2.1.1.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进 `.minecraft/mods/`，
+安装：把 `build/libs/mcctl-2.1.2.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进 `.minecraft/mods/`，
 再装 Fabric Loader 0.20.1+（不需要 Fabric API）。启动后日志里会出现：
 
 ```
