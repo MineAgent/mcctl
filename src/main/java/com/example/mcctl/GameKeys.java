@@ -9,18 +9,18 @@ import java.lang.reflect.Method;
 
 /**
  * Resolves parser-level key names and mouse buttons to the code {@code InputConstants} uses in
- * Minecraft 26.3.
+ * Minecraft 26.2 (GLFW keycodes) and 26.3 (SDL scancodes).
  *
- * <p>Minecraft 26.3 uses SDL scancodes and mouse button numbers starting at 1. Looking the values
- * up by translation key keeps the numeric codes out of this mod, because
- * {@code InputConstants.getKey} is the game's own name-to-code table.</p>
+ * <p>Looking the values up by translation key keeps the numeric codes out of this mod, because
+ * {@code InputConstants.getKey} is the game's own name-to-code table. Mouse button numbers are
+ * similarly resolved by the game (26.2 starts at 0, 26.3 at 1).</p>
  *
  * <p>26.3 also carries a second, layout-level key code in {@code KeyEvent} (its second component,
  * exposed as {@code shortcutKey()}). Screens and {@code EditBox} compare editing keys against that
  * value (backspace = 8, delete = 127, arrows/home/end = {@code 0x40000000 | ...}, tab = 9), while
  * {@code key()} stays the scancode used by {@code KeyMapping}. {@link #keycode} asks SDL for it.
  * The SDL classes are looked up reflectively because they are not a compile dependency of this
- * mod.</p>
+ * mod, and 26.2 simply has no such second component (see {@link InputCompat}).</p>
  */
 final class GameKeys {
 	private static final Method SDL_GET_KEY_FROM_SCANCODE;

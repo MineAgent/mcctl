@@ -12,7 +12,7 @@ public final class Help {
 
 	public static String text() {
 		return """
-				mcctl — Minecraft 客户端远程控制 (Fabric, Minecraft 26.3)
+				mcctl — Minecraft 客户端远程控制 (Fabric, Minecraft 26.2/26.3)
 				============================================================
 				挂载地址: http://127.0.0.1:3420/ctl
 				HTTP 服务由 MGHttpdProvider 提供, 它把各模组挂在 3420 端口的不同前缀下;

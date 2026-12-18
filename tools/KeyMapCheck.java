@@ -10,9 +10,9 @@ import java.util.Map;
  * Headless check for the key-name layer: every canonical name in {@code Keys} must resolve through
  * {@code InputConstants.getKey}, and the three semantic mouse buttons must resolve too.
  *
- * <p>Minecraft 26.3 stores SDL scancodes in those keys; this test only cares that every name
- * resolves. It needs the mod's compiled classes plus the Minecraft client jar, but never starts
- * the game.</p>
+ * <p>Minecraft 26.2 stores GLFW keycodes and 26.3 stores SDL scancodes in those keys; this test
+ * only cares that every name resolves. It needs the mod's compiled classes plus the Minecraft
+ * client jar, but never starts the game.</p>
  *
  * <pre>
  * javac -cp build/classes/java/main:&lt;minecraft jar&gt; -d /tmp/keycheck tools/KeyMapCheck.java

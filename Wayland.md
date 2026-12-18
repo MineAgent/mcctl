@@ -1,6 +1,6 @@
 # Wayland 说明
 
-Minecraft 26.3 在 Linux 上使用 SDL 窗口后端（本实例为 SDL3 3.4.3-snapshot）。SDL 选哪个视频驱动取决于环境，
+本文针对 Minecraft 26.3：它在 Linux 上使用 SDL 窗口后端（本实例为 SDL3 3.4.3-snapshot）；26.2 使用 GLFW，不涉及本文的 SDL/Wayland resync 问题。SDL 选哪个视频驱动取决于环境，
 mcctl 不控制它；同一个 Linux 实例可以分别跑原生 Wayland 和 X11/Xwayland 两条路径。
 
 ## 1. 指针 warp（`mouse goto` 的物理部分）

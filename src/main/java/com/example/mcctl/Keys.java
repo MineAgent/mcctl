@@ -14,7 +14,7 @@ import java.util.Map;
  * <p>This class is deliberately free of any Minecraft dependency so the parser can be tested
  * outside of the game. It maps a canonical key name to the vanilla translation key
  * ({@code key.keyboard.*}); the actual numeric code is resolved by {@link GameKeys} at runtime,
- * because Minecraft 26.3 uses SDL scancodes. Mouse buttons follow the same rule: the semantic
+ * because Minecraft 26.2/26.3 use different keycode tables. Mouse buttons follow the same rule: the semantic
  * value (0 = left, 1 = right, 2 = middle) is parser-level, the numeric button number is
  * resolved by {@link GameKeys}.</p>
  */

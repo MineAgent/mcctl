@@ -1,4 +1,4 @@
-# mcctl — Minecraft 客户端远程控制模组（Fabric / Minecraft 26.3）
+# mcctl — Minecraft 客户端远程控制模组（Fabric / Minecraft 26.2 & 26.3）
 
 把控制接口挂在 **MGHttpdProvider** 的共享 HTTP 服务（`127.0.0.1:3420`）的 `/ctl` 前缀下：
 
@@ -201,27 +201,29 @@ MCCTL_URL=http://127.0.0.1:3420/ctl ./mcctl F3
 
 ## 构建
 
-需要 JDK 25（Minecraft 26.3 要求）。Minecraft 26.1 起官方代码不再混淆，
+需要 JDK 25（Minecraft 26.2/26.3 要求）。Minecraft 26.1 起官方代码不再混淆，
 所以 Loom 不需要任何 mappings 配置（`build.gradle` 里没有 `mappings` 行）。
+构建基线是 **26.2**（`gradle.properties` 的 `minecraft_version=26.2`、`loader_version=0.19.5`），
+同一个 jar 通过运行时能力探测也支持 **26.3**（`minecraft` 依赖范围 `>=26.2 <26.4`）。
 
 ```bash
-./gradlew build          # 产物: build/libs/mcctl-2.1.2.jar
+./gradlew build          # 产物: build/libs/mcctl-2.2.0.jar
 ./gradlew runClient      # 直接启动带模组的客户端（需要正版登录/开发环境配置）
 ```
 
-安装：把 `build/libs/mcctl-2.1.2.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进 `.minecraft/mods/`，
-再装 Fabric Loader 0.20.1+（不需要 Fabric API）。启动后日志里会出现：
+安装：把 `build/libs/mcctl-2.2.0.jar` **和 [MGHttpdProvider](https://github.com/MineAgent/HttpdProvider) 的 jar**（`httpdprovider-1.0.jar` 或更高，必需）一起丢进对应版本的 `.minecraft/mods/`（26.3 实例是 `versions/26.3-Fabric/mods/`），
+再装 Fabric Loader 0.19.5+（26.3 用 0.20.1；不需要 Fabric API）。启动后日志里会出现：
 
 ```
 MGHttpdProvider listening on http://127.0.0.1:3420
 registered /ctl (mcctl — 客户端远程控制 ...)
 ```
 
-## 实现要点（Minecraft 26.3）
+## 实现要点（Minecraft 26.2 / 26.3）
 
 | 需求 | 实现 |
 | --- | --- |
-| 按键 | `KeyMapping.click(key)` + `KeyMapping.set(key, down)`；按键名先映射到 `key.keyboard.*`，再由 `InputConstants.getKey` 解析成 SDL scancode。转发给界面时 `KeyEvent` 需要两个码：scancode（`key()`，按键映射用）和 SDL keycode（`shortcutKey()`，`EditBox`/方向键/TAB 用），后者由 `GameKeys` 调 `SDL_GetKeyFromScancode` 取得 |
+| 按键 | `KeyMapping.click(key)` + `KeyMapping.set(key, down)`；按键名先映射到 `key.keyboard.*`，再由 `InputConstants.getKey` 解析成当前版本的键码（26.2 是 GLFW keycode，26.3 是 SDL scancode）。转发给界面时由 `InputCompat` 按版本构造 `KeyEvent`：26.2 用 `(key, 0, 0)`；26.3 用 `(scancode, keycode, 0)`，其中 keycode（`shortcutKey()`，`EditBox`/方向键/TAB 用）由 `GameKeys` 调 `SDL_GetKeyFromScancode` 取得 |
 | 鼠标按键 | 同样走 `InputConstants.getKey("key.mouse.*")` + `KeyMapping` 路径（左键=攻击、右键=使用、中键=选取方块）；按钮号由 `InputConstants` 解析，不写死 0/1/2 |
 | 长按左键破坏（无焦点） | 原版 `Minecraft#handleKeybinds()` 只在 `MouseHandler#isMouseGrabbed()` 为真时调用 `continueAttack`，而抓取只在窗口有焦点时才发生；`MinecraftMixin` 用 `@Redirect` 把这一处判定改成「已抓取 **或** mcctl 正按住左键」（`SyntheticInput`），所以窗口没有焦点也能持续破坏。其余原版条件（无界面、`keyAttack.isDown()`）不变 |
 | 鼠标移动 | 复刻 `MouseHandler#turnPlayer` 的灵敏度公式后调用 `Entity#turn`（视角旋转同时会被同步到服务器） |
@@ -231,9 +233,19 @@ registered /ctl (mcctl — 客户端远程控制 ...)
 | 打开界面时 | 键盘/鼠标事件转发给当前 `Screen`，所以在背包里也能点格子、按 `E` 关闭 |
 | `/ctl/prtsc` 截图 | `Screenshot.takeScreenshot(gameRenderer.mainRenderTarget(), image -> ...)` 取帧；PNG 在后台线程用 STB 直接编码到内存并返回（不写临时文件，编码不占渲染线程） |
 | `/ctl/mouse` | `CursorTracker` 的逻辑光标（窗口像素，从 `MouseHandler` 的合法值同步）+ `MouseHandler.getScaledXPos/YPos`（GUI 缩放）+ `Window` 尺寸 + 当前 `Screen` 类名，全部在渲染线程读 |
-| `mouse goto` | 更新 `CursorTracker` → `WindowCompat` 调 `SDL_WarpMouseInWindow`（Wayland 下由合成器决定是否真正移动）→ 反射同步 `MouseHandler#xpos/ypos` → `Screen#mouseMoved`；逻辑坐标保证同一请求里紧接着的点击使用新位置 |
-| Wayland resync | `MouseHandlerMixin` 在原生 Wayland 且无 pointer focus 时跳过 `resyncMousePosition`，避免 `SDL_GetGlobalMouseState` 返回 0,0 后被减去窗口位置得到负坐标 |
+| `mouse goto` | 更新 `CursorTracker` → `WindowCompat` 调窗口后端（26.2 GLFW `glfwSetCursorPos`，26.3 SDL `SDL_WarpMouseInWindow`；Wayland 下由合成器决定是否真正移动）→ 反射同步 `MouseHandler#xpos/ypos` → `Screen#mouseMoved`；逻辑坐标保证同一请求里紧接着的点击使用新位置 |
+| Wayland resync | `MouseHandlerMixin` 在原生 Wayland 且无 pointer focus 时跳过 `resyncMousePosition`，避免 `SDL_GetGlobalMouseState` 返回 0,0 后被减去窗口位置得到负坐标；26.2 没有该方法，注入标记 `require = 0` 自动跳过 |
 | 挂载 | `HttpdProvider.register("/ctl", ...)`（MGHttpdProvider 的 API，`compileOnly libs/httpdprovider-1.0.jar`）；HTTP 服务、`GET /` 索引和关游戏时的退出处理都在 provider 里 |
+
+### 26.2 / 26.3 运行时差异
+
+同一份代码同时支持两版，差异全部在运行时探测，不做版本号硬编码：
+
+* **窗口后端**：26.2 用 GLFW（`glfwSetCursorPos`），26.3 用 SDL（`SDL_WarpMouseInWindow`）；`WindowCompat` 用反射按可用类选择，缺少某个后端不会影响启动，物理指针移动失败时逻辑光标仍然准确。
+* **`KeyEvent` 含义**：两版构造签名都是 `(int, int, int)`，但 26.2 是 `(key, scancode, modifiers)`，26.3 是 `(scancode, keycode, modifiers)`；`InputCompat` 通过 `KeyEvent#shortcutKey()` 是否存在判断版本。
+* **`MouseHandler#onScroll`**：26.2 是 private、26.3 是 public；统一用反射调用。
+* **`MouseHandler#resyncMousePosition`**：只有 26.3 存在；对应的 mixin 注入使用 `require = 0`，26.2 自动跳过。
+* **逻辑光标**：`CursorTracker` 和 `mouse goto`/`mouse move`/点击坐标在两版共用同一条路径，不受窗口后端差异影响。
 
 线程模型：HTTP 线程 → 单线程队列（保证顺序）→ `Minecraft.execute()` 到渲染线程执行输入；截图 PNG 在独立的 `mcctl-screenshot-encoder` 后台线程编码。
 
@@ -250,21 +262,39 @@ src/main/java/com/example/mcctl/
   McInputExecutor.java   把动作变成真实游戏输入
   Keys.java              按键名 → 键标识（`key.keyboard.*`），保持无 Minecraft 依赖
   GameKeys.java          把键标识解析成 InputConstants 的键/按钮号
+  InputCompat.java       按版本构造 KeyEvent（26.2/26.3 的字段含义不同）
   SyntheticInput.java    mcctl 正用合成事件按住的按钮（给 mixin 用）
-  WindowCompat.java      SDL 光标移动 / 鼠标焦点 / Wayland 判断（反射）
+  WindowCompat.java      SDL/GLFW 光标移动 / 鼠标焦点 / Wayland 判断（反射）
   CursorTracker.java     mcctl 的逻辑光标（窗口像素 + GUI 缩放）
   mixin/
     MinecraftMixin.java   无窗口焦点时让 handleKeybinds 继续破坏方块
     MouseHandlerMixin.java  Wayland 无焦点时跳过 MouseHandler 的 resync
   Help.java              GET /ctl/ 返回的使用说明
 tools/VerifyServer.java    脱离游戏验证 HTTP + 解析层（假执行器）
-tools/LoaderSmokeTest.java 用真实 26.3 运行期 classpath 验证入口点 + HTTP 服务
+tools/LoaderSmokeTest.java 用真实 26.2/26.3 运行期 classpath 验证入口点 + HTTP 服务
 tools/KeyMapCheck.java     用运行期 classpath 检查所有键名/鼠标键都能被 InputConstants 解析
 mcctl                      命令行封装脚本
-Wayland.md                 Wayland 下 SDL 的光标行为说明与自测步骤
+Wayland.md                 Wayland 下 SDL（26.3）的光标行为说明与自测步骤
 ```
 
 ## 验证情况
+
+### 实测（2026-12-18）：同一份 `mcctl-2.2.0.jar` 支持 26.2 与 26.3
+
+* **构建**：以 26.2 为基线 `./gradlew clean build` 通过（Loom 1.17.21 / JDK 25）。
+* **26.2 Fabric**（Fabric Loader 0.19.5，无头 Xvfb + Mesa llvmpipe，`--quickPlaySingleplayer test`）：
+  启动日志出现 `registered /ctl`，没有 `NoSuchMethodError`/`NoClassDefFoundError`、Mixin 注入错误或窗口后端缺失告警；
+  `GET /ctl/`、`GET /ctl/mouse` 正常；`mouse goto 100 100` 读回 `100.0 100.0`，并真实移动了窗口物理指针；
+  `mouse goto 321 202` + `mouse left` 点中暂停菜单「进度」打开 `AdvancementsScreen`；
+  暂停菜单 `TAB`×2 + `ENTER` 打开进度界面（验证 26.2 的 `KeyEvent.key` 路径）；
+  聊天 `type hello` + `BACKSPACE` + `LEFT` + `type X` + `typeEnter` 得到 `<DSH> helXl`；
+  窗口失焦后 `mouse left 2500` 打掉目标草方块（`MinecraftMixin` 生效）。
+  退出走菜单「保存并退回到标题屏幕」→「退出游戏」，日志出现 `client exited, stopping the HTTP server`
+  （该实例未装 Baritone crash guard，退出时 Baritone 线程仍可能触发原有的 post-main 看门狗，与 mcctl 无关）。
+* **26.3 Fabric**（Fabric Loader 0.20.1，同一 jar）：启动、`/ctl/mouse`、逻辑光标 GUI 点击、
+  `TAB`/`ENTER` 导航、聊天编辑键（`shortcutKey` 路径）全部回归通过；菜单正常退出退出码 0。
+* **无游戏检查**：`KeyMapCheck` 在 26.2（W=87，mouse_left=0）和 26.3（W=26，mouse_left=1）
+  真实 classpath 上均为 104/104 键名 + 3/3 鼠标键；`LoaderSmokeTest` 在两版 classpath 上均通过。
 
 **已经在真实游戏里跑通**（Minecraft 26.3 + Fabric Loader 0.20.1，
 用 `--quickPlaySingleplayer test` 直接进单人存档；模组 jar 放在 `.minecraft/mods/`）。

@@ -13,10 +13,11 @@ import org.apache.logging.log4j.Logger;
 /**
  * Window-backend bridge for the cursor operations mcctl needs.
  *
- * <p>Minecraft 26.3 uses the SDL window backend ({@code org.lwjgl.sdl}). The SDL classes are only
- * available at runtime (they are not a compile dependency of this mod), so this class never links
- * them directly: it looks the methods up with {@link Class#forName} and caches them. A missing
- * backend only disables cursor warping; it never fails class loading or the rest of mcctl.</p>
+ * <p>Minecraft 26.2 uses the GLFW window backend ({@code org.lwjgl.glfw}) and 26.3 uses SDL
+ * ({@code org.lwjgl.sdl}). Those classes are not a compile dependency of this mod, so this class
+ * never links them directly: it looks the methods up with {@link Class#forName} and caches them.
+ * A missing backend only disables cursor warping; it never fails class loading or the rest of
+ * mcctl.</p>
  *
  * <p>On Wayland {@code SDL_WarpMouseInWindow} uses {@code wp_pointer_warp_v1} (or pointer
  * confinement) and only works while the window has pointer focus. mcctl therefore treats it as a
@@ -26,16 +27,18 @@ import org.apache.logging.log4j.Logger;
 public final class WindowCompat {
 	private static final Logger LOG = LogManager.getLogger("mcctl");
 
-	private static final Method WARP;
+	private static final Method SDL_WARP;
+	private static final Method GLFW_WARP;
 	private static final boolean WAYLAND;
 
 	static {
-		Method warp = null;
+		Method sdlWarp = null;
+		Method glfwWarp = null;
 		boolean wayland = false;
 
 		try {
 			Class<?> sdlMouse = Class.forName("org.lwjgl.sdl.SDLMouse");
-			warp = sdlMouse.getMethod("SDL_WarpMouseInWindow", long.class, float.class, float.class);
+			sdlWarp = sdlMouse.getMethod("SDL_WarpMouseInWindow", long.class, float.class, float.class);
 			try {
 				Class<?> sdlVideo = Class.forName("org.lwjgl.sdl.SDLVideo");
 				Method driver = sdlVideo.getMethod("SDL_GetCurrentVideoDriver");
@@ -44,11 +47,21 @@ public final class WindowCompat {
 			} catch (ReflectiveOperationException | RuntimeException ignored) {
 				// Assume a non-Wayland backend if the driver cannot be queried.
 			}
-		} catch (ClassNotFoundException | NoSuchMethodException | LinkageError e) {
-			LOG.warn("SDL mouse backend unavailable; cursor warping/hover detection disabled", e);
+		} catch (ClassNotFoundException | NoSuchMethodException | LinkageError ignored) {
+			// Not 26.3 (SDL); try the GLFW backend used by 26.2 below.
 		}
 
-		WARP = warp;
+		if (sdlWarp == null) {
+			try {
+				Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
+				glfwWarp = glfw.getMethod("glfwSetCursorPos", long.class, double.class, double.class);
+			} catch (ClassNotFoundException | NoSuchMethodException | LinkageError e) {
+				LOG.warn("no supported window backend found; cursor warping disabled", e);
+			}
+		}
+
+		SDL_WARP = sdlWarp;
+		GLFW_WARP = glfwWarp;
 		WAYLAND = wayland;
 	}
 
@@ -61,15 +74,19 @@ public final class WindowCompat {
 	}
 
 	/**
-	 * Moves the OS cursor to window-pixel {@code (x, y)}. Best effort: on Wayland this only works
-	 * while the window has pointer focus. No-op when SDL is unavailable.
+	 * Moves the OS cursor to window-pixel {@code (x, y)}. Best effort: on SDL Wayland this only
+	 * works while the window has pointer focus. No-op when no supported backend is available.
 	 */
 	public static void warpCursor(Window window, int x, int y) {
-		if (window == null || WARP == null) {
+		if (window == null) {
 			return;
 		}
 		try {
-			WARP.invoke(null, window.handle(), (float) x, (float) y);
+			if (SDL_WARP != null) {
+				SDL_WARP.invoke(null, window.handle(), (float) x, (float) y);
+			} else if (GLFW_WARP != null) {
+				GLFW_WARP.invoke(null, window.handle(), (double) x, (double) y);
+			}
 		} catch (ReflectiveOperationException | RuntimeException e) {
 			LOG.debug("could not move the cursor", e);
 		}

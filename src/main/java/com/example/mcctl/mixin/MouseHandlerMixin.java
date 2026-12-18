@@ -28,10 +28,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * <p>The position set by {@code grabMouse}/{@code releaseMouse} (window centre) and by real
  * motion events is already correct, so on Wayland the resync is simply skipped. X11 keeps the
  * vanilla implementation.</p>
+ *
+ * <p>Minecraft 26.2 has no {@code resyncMousePosition} (it uses GLFW), so the injection uses
+ * {@code require = 0} and is silently skipped there.</p>
  */
 @Mixin(MouseHandler.class)
 public abstract class MouseHandlerMixin {
-	@Inject(method = "resyncMousePosition", at = @At("HEAD"), cancellable = true)
+	@Inject(method = "resyncMousePosition", at = @At("HEAD"), cancellable = true, require = 0)
 	private void mcctl$keepWaylandCursorPosition(CallbackInfo ci) {
 		if (WindowCompat.isWayland()) {
 			ci.cancel();

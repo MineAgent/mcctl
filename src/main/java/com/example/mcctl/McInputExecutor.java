@@ -117,15 +117,9 @@ public final class McInputExecutor implements InputExecutor {
 		return new MouseButtonEvent(x, y, new MouseButtonInfo(mouseCode, 0));
 	}
 
-	/**
-	 * Builds the synthetic key event screens expect.
-	 *
-	 * <p>26.3 splits a {@code KeyEvent} into the scancode ({@code key()}, what {@code KeyMapping}
-	 * matches) and the layout key code ({@code shortcutKey()}, what {@code Screen} and
-	 * {@code EditBox} compare backspace/delete/arrow/tab against); both components are needed.</p>
-	 */
+	/** Builds the synthetic key event screens expect (26.2 and 26.3 use different components). */
 	private static KeyEvent keyEvent(String canonicalKey) {
-		return new KeyEvent(GameKeys.code(canonicalKey), GameKeys.keycode(canonicalKey), 0);
+		return InputCompat.keyEvent(canonicalKey);
 	}
 
 	/**
